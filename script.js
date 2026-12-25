@@ -110,6 +110,9 @@ const recallCalculation = (index) => {
         isShowingDecimal = Boolean(item.isShowingDecimal);
         isShowingDMS = Boolean(item.isShowingDMS);
         engOffset = item.engOffset || 0;
+        if (resultEl.value && resultEl.value.includes('\\begin{array}')) {
+            setMultiSolutionMode(true);
+        }
     }
     
     isEvaluated = true;
@@ -654,6 +657,8 @@ const setupAngleIndicatorsToggle = () => {
         const el = document.getElementById(id);
         if (el && !el.dataset.angleBound) {
             el.dataset.angleBound = 'true';
+            el.addEventListener('mousedown', e => e.preventDefault());
+            el.addEventListener('pointerdown', e => e.preventDefault());
             el.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -683,6 +688,8 @@ const setupMathIndicatorToggle = () => {
     const mathInd = document.getElementById('ind-math') || document.querySelector('.indicators .ind-math') || (document.querySelectorAll('.indicators span')[14]);
     if (mathInd && !mathInd.dataset.mathBound) {
         mathInd.dataset.mathBound = 'true';
+        mathInd.addEventListener('mousedown', e => e.preventDefault());
+        mathInd.addEventListener('pointerdown', e => e.preventDefault());
         mathInd.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -798,7 +805,7 @@ const setupPlaceholderClickGuard = () => {
             const ranges = mf.selection ? mf.selection.ranges : null;
             const isMulti = ranges && ranges.some(([s, end]) => Math.abs(end - s) > 1);
             if (isMulti || (selVal && (selVal.includes('P') || selVal.includes('C')))) {
-                mf.executeCommand('collapseSelection');
+                try { mf.position = mf.position; } catch(err) {}
             }
             removeHighlightBackgrounds();
         }, 15);
@@ -1385,8 +1392,25 @@ attachExpressionDrag();
 attachResultDragAndSwipe();
 window.addEventListener('resize', () => updateResultPaging(false));
 
+// 移除 MathLive 內建衝突捷徑：避免實體鍵盤 '/' 被劫持轉成 \frac、或 Escape 切入原始 LaTeX 指令模式
+const sanitizeMathFieldKeybindings = () => {
+    if (!mf || mf._keybindingsSanitized) return;
+    try {
+        if (Array.isArray(mf.keybindings) && mf.keybindings.length > 0) {
+            mf.keybindings = mf.keybindings.filter(k => {
+                const key = String(k.key || '');
+                if (key === '/' || key === '[NumpadDivide]') return false;
+                if (key === '[Escape]' && Array.isArray(k.command) && k.command[0] === 'switchMode' && k.command[1] === 'latex') return false;
+                return true;
+            });
+            mf._keybindingsSanitized = true;
+        }
+    } catch(e) {}
+};
+
 window.addEventListener('load', () => {
     suppressSoftKeyboard();
+    sanitizeMathFieldKeybindings();
     removeHighlightBackgrounds();
     setupVirtualKeyboardToggle();
     setupMathIndicatorToggle();
@@ -1398,6 +1422,7 @@ window.addEventListener('load', () => {
 
 if (mf) {
     suppressSoftKeyboard();
+    sanitizeMathFieldKeybindings();
     removeHighlightBackgrounds();
     setupVirtualKeyboardToggle();
     setupMathIndicatorToggle();
@@ -1406,6 +1431,7 @@ if (mf) {
     setupPlaceholderClickGuard();
     mf.addEventListener('focus', () => {
         suppressSoftKeyboard();
+        sanitizeMathFieldKeybindings();
         removeHighlightBackgrounds();
     });
     mf.addEventListener('touchstart', () => {
@@ -1473,11 +1499,13 @@ const insertMath = (latex) => {
     if (isMultiSolution) {
         setMultiSolutionMode(false);
     }
+    let movedToAnsEnd = false;
     if (isEvaluated) {
-        // 若運算完畢直接按四則運算符號或平方，自動延續 Ans
-        const isOp = ['+', '-', '\\times ', '\\div ', '/', '^2', '^{#0}', '^{-1}'].includes(latex);
+        // 若運算完畢直接按四則運算符號、次方、階乘或百分比，自動延續 Ans
+        const isOp = ['+', '-', '\\times ', '\\div ', '/', '^2', '^3', '^{#0}', '^{-1}', '!', '\\%'].includes(latex);
         if (isOp) {
             mf.value = '\\operatorname{Ans}';
+            movedToAnsEnd = true;
         } else {
             mf.value = '';
         }
@@ -1490,6 +1518,9 @@ const insertMath = (latex) => {
     }
     suppressSoftKeyboard();
     mf.focus({ preventScroll: true });
+    if (movedToAnsEnd) {
+        try { mf.executeCommand('moveToMathfieldEnd'); } catch(e) {}
+    }
     mf.insert(latex);
     removeHighlightBackgrounds();
     if (window.mathVirtualKeyboard) {
@@ -1600,6 +1631,44 @@ const toggleMixedImproper = (currentValStr, numericVal) => {
 // 核心計算求值函數
 const evaluateExpression = () => {
     if (!mf.value || !mf.value.trim()) return;
+    const rawLatex = mf.value;
+
+    const recordCalculationAndFinish = () => {
+        const newRecord = {
+            expression: rawLatex,
+            result: resultEl.value,
+            lastExact: lastExact,
+            lastDecimal: lastDecimal,
+            lastNumericVal: lastNumericVal,
+            isShowingDecimal: isShowingDecimal,
+            isShowingDMS: isShowingDMS,
+            engOffset: engOffset
+        };
+
+        const lastRec = history.length > 0 ? history[history.length - 1] : null;
+        const isDuplicate = lastRec &&
+            (typeof lastRec === 'object' ? (lastRec.expression === rawLatex && lastRec.result === resultEl.value) : lastRec === rawLatex);
+
+        if (!isDuplicate) {
+            history.push(newRecord);
+            if (history.length > MAX_HISTORY) {
+                history.shift();
+            }
+            saveHistory();
+        }
+
+        historyIndex = history.length - 1;
+        draftExpression = '';
+
+        isShift = false;
+        isAlpha = false;
+        isHyp = false;
+        isSto = false;
+        isRcl = false;
+        updateIndicators();
+        setTimeout(() => updateResultPaging(true), 40);
+    };
+
     try {
         if (!ce) {
             resultEl.value = '\\text{載入中...}';
@@ -1607,8 +1676,6 @@ const evaluateExpression = () => {
         }
         setMultiSolutionMode(false);
         syncAngleMode();
-
-        let rawLatex = mf.value;
 
         // 1. 替換 Ans、PreAns 與 xAns (包含解開被意外包裹在 \text{...} 內的 Ans/運算式，並消除任何前綴如 \operatorname, \mathrm, \text)
         const ansSubVal = (ansExact && !ansExact.includes('ERROR') && !ansExact.includes('=')) ? ansExact : ansValue;
@@ -1668,18 +1735,20 @@ const evaluateExpression = () => {
         });
 
         // 1.7 正規化帶分數輸入 {a}\frac{b}{c} 或 a\frac{b}{c} 為 \left(a + \frac{b}{c}\right)
-        mathStr = mathStr.replace(/(?:\{(\d+)\}|(?<![\\a-zA-Z0-9])(\d+))\s*\\frac\{([^{}]+)\}\{([^{}]+)\}/g, (match, w1, w2, num, den) => {
+        // 排除緊接在 ^、_、.、英文字母或反斜線後的數字，避免誤將 x^2\frac{1}{2}、2^{3}\frac{1}{2} 或 1.5\frac{1}{2} 視為帶分數
+        mathStr = mathStr.replace(/(?<![\\a-zA-Z0-9^_.])(?:\{(\d+)\}|(\d+))\s*\\frac\{([^{}]+)\}\{([^{}]+)\}/g, (match, w1, w2, num, den) => {
             const whole = w1 || w2;
             return '\\left(' + whole + '+\\frac{' + num + '}{' + den + '}\\right)';
         });
 
-        // 2. 替換乘除符號 (確保星號與斜線皆對應標準運算式)
+        // 2. 替換乘除符號與四捨五入 Rnd (確保星號與斜線皆對應標準運算式)
         mathStr = mathStr
             .replace(/\\textasteriskcenter/g, '\\times ')
             .replace(/\*/g, '\\times ')
             .replace(/\\ast/g, '\\times ')
             .replace(/\\text\{\/\}/g, '\\div ')
-            .replace(/\//g, (match, offset, str) => (offset > 0 && str[offset - 1] === '\\') ? match : '\\div ');
+            .replace(/\//g, (match, offset, str) => (offset > 0 && str[offset - 1] === '\\') ? match : '\\div ')
+            .replace(/(?:\\(?:operatorname\*?|mathrm|text)\s*\{\s*Rnd\s*\}|\bRnd\b)/g, '\\operatorname{round}');
 
         // 3. 隨機數替換 (RanInt#, Ran#)
         // 3.1 RanInt# 替換（支援兩參數 RanInt#(min, max) 或單參數 RanInt#(max)，支援 \left(、hash、\# 等各種 MathLive 格式）
@@ -1756,6 +1825,8 @@ const evaluateExpression = () => {
                 ansExact = String(r);
                 resultEl.value = lastExact;
                 isEvaluated = true;
+                removeHighlightBackgrounds();
+                recordCalculationAndFinish();
                 return;
             }
         }
@@ -1780,6 +1851,8 @@ const evaluateExpression = () => {
                 ansExact = String(x);
                 resultEl.value = lastExact;
                 isEvaluated = true;
+                removeHighlightBackgrounds();
+                recordCalculationAndFinish();
                 return;
             }
         }
@@ -1788,11 +1861,10 @@ const evaluateExpression = () => {
         // 5.0 預防性修正：若數值意外合併於 \text{P...} 或 \text{C...} 內，自動分離
         mathStr = mathStr.replace(/(?:\\(?:text|mathrm|mathbf|operatorname)\s*\{\s*([PC])([0-9.]+)\s*\})/g, '\\text{$1}{$2}');
 
-        // 若開頭或運算符後缺少前置 n 運算元 (例如直接輸入 P2 或 C3)，自動補上 Ans 作為前置運算元
-        mathStr = mathStr.replace(/(^|[+\-*/(])\s*(?:\\(?:text|mathrm|mathbf|operatorname|mathbin)\s*\{\s*(?:\\mathrm\s*\{\s*)?([PC])(?:\s*\})?\s*\}|\b([PC])\b)\s*(?:\{([^{}]+)\}|\(([^()]+)\)|([0-9.]+))/g, (m, prefix, op1, op2, r1, r2, r3) => {
-            const op = op1 || op2;
+        // 若開頭或運算符後缺少前置 n 運算元 (例如直接輸入 \text{P}{2} 或 \text{C}{3})，自動補上 Ans 數值作為前置運算元
+        mathStr = mathStr.replace(/(^|[+\-*/(]|\\times\s*|\\div\s*)\s*\\(?:text|mathrm|mathbf|operatorname|mathbin)\s*\{\s*(?:\\mathrm\s*\{\s*)?([PC])(?:\s*\})?\s*\}\s*(?:\{([^{}]+)\}|\(([^()]+)\)|([0-9.]+))/g, (m, prefix, op, r1, r2, r3) => {
             const r = (r1 || r2 || r3 || '').trim();
-            return `${prefix}\\operatorname{Ans}\\text{${op}}{${r}}`;
+            return `${prefix}(${ansSubVal})\\text{${op}}{${r}}`;
         });
 
         // 5.1 上下標格式相容支援 (例如 {}^{n}\text{P}_{r} 或 {}_{n}\text{P}_{r})
@@ -1864,8 +1936,8 @@ const evaluateExpression = () => {
         // 先將所有形式的百分比標記統一為標準的 %
         mathStr = mathStr.replace(/(?:\\text\s*\{\s*\\?%\s*\}|\\%)/g, '%');
 
-        // 6.1 處理加減百分比 (例如 100 + 10% => 110, 100 - 10% => 90)
-        mathStr = mathStr.replace(/(^|[^0-9.%])([0-9.]+)\s*([+-])\s*([0-9.]+)%/g, (match, prefix, a, op, b) => {
+        // 6.1 處理加減百分比 (例如 100 + 10% => 110, 100 - 10% => 90；若後方緊接乘除次方階乘則依優先權單獨轉為 b/100)
+        mathStr = mathStr.replace(/(^|[^0-9.%])([0-9.]+)\s*([+-])\s*([0-9.]+)%(?!\s*(?:\\times|\\div|\\cdot|\*|\/|\^|!))/g, (match, prefix, a, op, b) => {
             return `${prefix}${a} ${op} \\left(${a} \\times \\frac{${b}}{100}\\right)`;
         });
 
@@ -1949,16 +2021,15 @@ const evaluateExpression = () => {
                 resultEl.value = (defaultFormat === 'D' && lastDecimal) ? lastDecimal : lastExact;
                 isEvaluated = true;
                 removeHighlightBackgrounds();
-                updateIndicators();
-                setTimeout(() => updateResultPaging(true), 40);
+                recordCalculationAndFinish();
                 return;
             }
         }
 
-        // 8. 替換非方程式中的記憶體變數 (A, B, C, D, E, F, Y, M，若非微分/積分亦替換 X)
+        // 8. 替換非方程式中的記憶體變數 (A, B, C, D, E, F, Y, M，若非微分/積分亦替換 X；嚴格區分大小寫避免誤替換自然常數 \mathrm{e} 或微分符號 d)
         ['A', 'B', 'C', 'D', 'E', 'F', 'Y', 'M'].forEach(v => {
-            const reWrapper = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s*\\{\\s*' + v + '\\s*\\}', 'gi');
-            const reNoBraces = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s+' + v + '\\b', 'gi');
+            const reWrapper = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s*\\{\\s*' + v + '\\s*\\}', 'g');
+            const reNoBraces = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s+' + v + '\\b', 'g');
             let prev;
             do {
                 prev = mathStr;
@@ -1976,8 +2047,8 @@ const evaluateExpression = () => {
             mathStr = mathStr.replace(reg, ' ' + wrappedVal + ' ');
         });
         if (!mathStr.includes('dx') && !mathStr.includes('\\frac{d}{dx}')) {
-            const reWrapper = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s*\\{\\s*X\\s*\\}', 'gi');
-            const reNoBraces = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s+X\\b', 'gi');
+            const reWrapper = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s*\\{\\s*X\\s*\\}', 'g');
+            const reNoBraces = new RegExp('\\\\(?:operatorname\\*?|mathrm|text|mathbf|mathit)\\s+X\\b', 'g');
             let prev;
             do {
                 prev = mathStr;
@@ -2012,6 +2083,14 @@ const evaluateExpression = () => {
                 else if (!isNaN(Number(res))) numVal = Number(res);
             }
         } catch(e) {}
+
+        if (latexRes && latexRes.includes('\\error{')) {
+            latexRes = '\\text{Syntax ERROR}';
+            numVal = null;
+        } else if (latexRes === '\\tilde\\infty' || latexRes === '\\infty' || latexRes === '-\\infty' || latexRes === '\\operatorname{NaN}' || latexRes === 'NaN') {
+            latexRes = '\\text{Math ERROR}';
+            numVal = null;
+        }
 
         if (!latexRes || latexRes === 'Error') {
             if (numVal !== null) {
@@ -2063,67 +2142,18 @@ const evaluateExpression = () => {
         removeHighlightBackgrounds();
         isEvaluated = true;
 
-        // 加入歷史記錄 (避免重複堆疊)
-        const newRecord = {
-            expression: rawLatex,
-            result: resultEl.value,
-            lastExact: lastExact,
-            lastDecimal: lastDecimal,
-            lastNumericVal: lastNumericVal,
-            isShowingDecimal: isShowingDecimal,
-            isShowingDMS: isShowingDMS,
-            engOffset: engOffset
-        };
-
-        const lastRec = history.length > 0 ? history[history.length - 1] : null;
-        const isDuplicate = lastRec && 
-            (typeof lastRec === 'object' ? (lastRec.expression === rawLatex && lastRec.result === resultEl.value) : lastRec === rawLatex);
-
-        if (!isDuplicate) {
-            history.push(newRecord);
-            if (history.length > MAX_HISTORY) {
-                history.shift();
-            }
-            saveHistory();
-        }
-
-        historyIndex = history.length - 1;
-        draftExpression = '';
-
-        isShift = false;
-        isAlpha = false;
-        isHyp = false;
-        isSto = false;
-        isRcl = false;
-        updateIndicators();
-        setTimeout(() => updateResultPaging(true), 40);
+        // 加入歷史記錄 (避免重複堆疊) 並重置狀態指示
+        recordCalculationAndFinish();
     } catch(e) {
         resultEl.value = '\\text{Math ERROR}';
+        lastExact = '\\text{Math ERROR}';
+        lastDecimal = '';
+        lastNumericVal = null;
+        isShowingDecimal = false;
+        isShowingDMS = false;
+        engOffset = 0;
         isEvaluated = true;
-        const errRecord = {
-            expression: rawLatex,
-            result: '\\text{Math ERROR}',
-            lastExact: '\\text{Math ERROR}',
-            lastDecimal: '',
-            lastNumericVal: null,
-            isShowingDecimal: false,
-            isShowingDMS: false,
-            engOffset: 0
-        };
-        const lastRec = history.length > 0 ? history[history.length - 1] : null;
-        const isDuplicate = lastRec && 
-            (typeof lastRec === 'object' ? (lastRec.expression === rawLatex && lastRec.result === errRecord.result) : lastRec === rawLatex);
-        if (!isDuplicate) {
-            history.push(errRecord);
-            if (history.length > MAX_HISTORY) {
-                history.shift();
-            }
-            saveHistory();
-        }
-        historyIndex = history.length - 1;
-        draftExpression = '';
-        updateIndicators();
-        setTimeout(() => updateResultPaging(true), 40);
+        recordCalculationAndFinish();
     }
 };
 
@@ -2151,6 +2181,12 @@ document.querySelectorAll('.btn').forEach(btn => {
             if (varName) {
                 if (!isEvaluated && mf && mf.value.trim() !== '') {
                     evaluateExpression();
+                }
+                if (resultEl.value && resultEl.value.includes('ERROR')) {
+                    isSto = false;
+                    isShift = false;
+                    updateIndicators();
+                    return;
                 }
                 const saveVal = lastNumericVal !== null ? lastNumericVal : ansValue;
                 memoryVars[varName] = saveVal;
@@ -2264,6 +2300,8 @@ document.querySelectorAll('.btn').forEach(btn => {
                 updateIndicators();
                 updateResultPaging(true);
             } else {
+                suppressSoftKeyboard();
+                mf.focus({ preventScroll: true });
                 mf.executeCommand('deleteBackward');
             }
             return;
@@ -2320,8 +2358,13 @@ document.querySelectorAll('.btn').forEach(btn => {
                 return;
             }
             const shiftActive = isShift;
-            if (!isEvaluated) {
+            if (!isEvaluated && mf && mf.value.trim() !== '') {
                 evaluateExpression();
+            }
+            if (resultEl.value && resultEl.value.includes('ERROR')) {
+                isShift = false;
+                updateIndicators();
+                return;
             }
             const currentVal = lastNumericVal !== null ? lastNumericVal : ansValue;
             if (shiftActive) {
@@ -2563,115 +2606,162 @@ document.querySelectorAll('.btn').forEach(btn => {
     });
 });
 
-// 實體鍵盤對應表
+// 實體鍵盤對應表 (統一在捕獲階段攔截，防止 MathLive 內建 '/' 轉分數、Escape 切 LaTeX 模式、重複觸發或失焦漏鍵)
 const keyMap = {
     '0': '0', '1': '1', '2': '2', '3': '3', '4': '4',
     '5': '5', '6': '6', '7': '7', '8': '8', '9': '9',
-    '.': '.',
-    '+': '+', '-': '-', '*': '*', '/': '/',
-    'Enter': '=', '=': '=',
+    '.': '.', '．': '.',
+    '+': '+', '＋': '+',
+    '-': '-', '－': '-', '−': '-',
+    '*': '*', '＊': '*', '×': '*',
+    '/': '/', '／': '/', '÷': '/',
+    'Enter': '=', '=': '=', '＝': '=',
     'Escape': 'ac',
-    '(': 'lparen', ')': 'rparen',
+    '(': 'lparen', '（': 'lparen',
+    ')': 'rparen', '）': 'rparen',
     '^': 'pow',
     's': 'sin', 'c': 'cos', 't': 'tan',
-    'S': 'sin', 'C': 'cos', 'T': 'tan',
-    '!': 'inv'
+    'S': 'sin', 'C': 'cos', 'T': 'tan'
 };
 
-document.addEventListener('keydown', (e) => {
+// 數字小鍵盤運算符 e.code 對照 (不論 NumLock 或中文輸入法狀態皆固定對應四則與 Enter)
+const numpadOpCodeMap = {
+    'NumpadAdd': '+',
+    'NumpadSubtract': '-',
+    'NumpadMultiply': '*',
+    'NumpadDivide': '/',
+    'NumpadEnter': '='
+};
+
+const numpadDigitCodeMap = {
+    'Numpad0': '0', 'Numpad1': '1', 'Numpad2': '2', 'Numpad3': '3', 'Numpad4': '4',
+    'Numpad5': '5', 'Numpad6': '6', 'Numpad7': '7', 'Numpad8': '8', 'Numpad9': '9',
+    'NumpadDecimal': '.'
+};
+
+const flashKeyBtn = (selector) => {
+    const btn = document.querySelector(selector);
+    if (btn) {
+        btn.classList.add('active-sim');
+        setTimeout(() => btn.classList.remove('active-sim'), 100);
+    }
+    return btn;
+};
+
+window.addEventListener('keydown', (e) => {
+    // 保留瀏覽器與系統組合鍵 (Ctrl/Cmd/Alt) 及輸入法組字中事件
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+
+    // 1. Escape：歷史紀錄視窗開啟時先關閉視窗，否則執行 AC 清除
     if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         const panel = getHistoryPanel();
         if (panel && panel.style.display !== 'none') {
             hideHistoryPanel();
-            e.preventDefault();
             return;
         }
+        const btn = flashKeyBtn('.btn[data-val="ac"]');
+        if (btn) btn.click();
+        return;
     }
 
-    if (e.key === '%') {
+    // 2. 百分比 %
+    if (e.key === '%' || e.key === '％') {
         e.preventDefault();
+        e.stopPropagation();
+        flashKeyBtn('.btn[data-val="lparen"]');
         insertMath('\\%');
         return;
     }
 
-    if (e.key === 'Backspace' || e.key === 'Delete') {
-        const btn = document.querySelector('.btn[data-val="del"]');
-        if (btn) {
-            btn.classList.add('active-sim');
-            setTimeout(() => btn.classList.remove('active-sim'), 100);
-        }
-        return; 
-    }
-    
-    if (e.key === 'ArrowLeft') {
-        const btn = document.querySelector('.d-left');
-        if (btn) {
-            btn.click();
-            btn.classList.add('active-sim');
-            setTimeout(() => btn.classList.remove('active-sim'), 100);
-            e.preventDefault();
-            return;
-        }
-    } else if (e.key === 'ArrowRight') {
-        const btn = document.querySelector('.d-right');
-        if (btn) {
-            btn.click();
-            btn.classList.add('active-sim');
-            setTimeout(() => btn.classList.remove('active-sim'), 100);
-            e.preventDefault();
-            return;
-        }
-    } else if (e.key === 'ArrowUp') {
-        if (canRecallUp()) {
-            e.preventDefault();
-            const btn = document.querySelector('.d-up');
-            if (btn) {
-                btn.click();
-                btn.classList.add('active-sim');
-                setTimeout(() => btn.classList.remove('active-sim'), 100);
-            }
-            return;
-        }
-    } else if (e.key === 'ArrowDown') {
-        if (canRecallDown()) {
-            e.preventDefault();
-            const btn = document.querySelector('.d-down');
-            if (btn) {
-                btn.click();
-                btn.classList.add('active-sim');
-                setTimeout(() => btn.classList.remove('active-sim'), 100);
-            }
-            return;
-        }
-    }
-    
-    if (e.key.startsWith('Arrow')) return;
-
-    if (e.key === 'Enter' || e.key === '=') {
+    // 3. 階乘 !
+    if (e.key === '!' || e.key === '！') {
         e.preventDefault();
-        const btn = document.querySelector('.btn[data-val="="]');
-        if (btn) {
-            btn.click();
-            btn.classList.add('active-sim');
-            setTimeout(() => btn.classList.remove('active-sim'), 100);
+        e.stopPropagation();
+        flashKeyBtn('.btn[data-val="inv"]');
+        insertMath('!');
+        return;
+    }
+
+    // 4. Backspace / Delete
+    if (e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = flashKeyBtn('.btn[data-val="del"]');
+        if (btn) btn.click();
+        return;
+    }
+    if (e.key === 'Delete') {
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = flashKeyBtn('.btn[data-val="del"]');
+        if (isEvaluated) {
+            if (btn) btn.click();
+        } else {
+            if (isMultiSolution) setMultiSolutionMode(false);
+            suppressSoftKeyboard();
+            mf.focus({ preventScroll: true });
+            mf.executeCommand('deleteForward');
         }
         return;
     }
 
-    const val = keyMap[e.key];
-    if (val) {
-        const btn = document.querySelector('.btn[data-val="' + val + '"]');
-        if (btn) {
-            btn.classList.add('active-sim');
-            setTimeout(() => btn.classList.remove('active-sim'), 100);
-            
-            if (['sin', 'cos', 'tan', 'inv'].includes(val)) {
-                e.preventDefault();
-                btn.click();
-            }
+    // 5. 方向鍵 (未按 Shift 選取時統一交由 D-Pad 執行一次，避免 MathLive 與 D-Pad 重複移動兩格)
+    if (!e.shiftKey) {
+        if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = flashKeyBtn('.d-left');
+            if (btn) btn.click();
+            return;
+        }
+        if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = flashKeyBtn('.d-right');
+            if (btn) btn.click();
+            return;
+        }
+        if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = flashKeyBtn('.d-up');
+            if (btn) btn.click();
+            return;
+        }
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            e.stopPropagation();
+            const btn = flashKeyBtn('.d-down');
+            if (btn) btn.click();
+            return;
         }
     }
-});
+    if (e.key.startsWith('Arrow')) return;
+
+    // 6. Enter / NumpadEnter / =
+    if (e.key === 'Enter' || e.code === 'NumpadEnter' || e.key === '=' || e.key === '＝') {
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = flashKeyBtn('.btn[data-val="="]');
+        if (btn) btn.click();
+        return;
+    }
+
+    // 7. 一般數字、四則運算 (+ - * /)、括號、次方、三角函數
+    let val = numpadOpCodeMap[e.code] || keyMap[e.key];
+    if (!val && numpadDigitCodeMap[e.code] && ((e.getModifierState && e.getModifierState('NumLock')) || e.key === 'Process')) {
+        val = numpadDigitCodeMap[e.code];
+    }
+    if (val) {
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = flashKeyBtn('.btn[data-val="' + val + '"]');
+        if (btn) btn.click();
+    }
+}, true);
 
 // 方向鍵 (D-Pad) 與歷史回溯
 const attachDPad = () => {
@@ -2698,7 +2788,7 @@ const attachDPad = () => {
         }
         suppressSoftKeyboard();
         mf.focus({ preventScroll: true });
-        mf.executeCommand('moveToPreviousLine');
+        try { mf.executeCommand('moveUp'); } catch(e) {}
     });
 
     if (dDown) dDown.addEventListener('click', () => {
@@ -2712,7 +2802,7 @@ const attachDPad = () => {
         }
         suppressSoftKeyboard();
         mf.focus({ preventScroll: true });
-        mf.executeCommand('moveToNextLine');
+        try { mf.executeCommand('moveDown'); } catch(e) {}
     });
 
     if (dLeft) dLeft.addEventListener('click', () => {
@@ -2846,6 +2936,8 @@ setupHistoryPanelEvents();
 const elMIndicator = document.getElementById('ind-m');
 if (elMIndicator) {
     elMIndicator.setAttribute('title', '獨立記憶體 M (點擊可單獨清除 / Click to clear M)');
+    elMIndicator.addEventListener('mousedown', e => e.preventDefault());
+    elMIndicator.addEventListener('pointerdown', e => e.preventDefault());
     elMIndicator.addEventListener('click', () => {
         if (memoryVars.M !== 0) {
             memoryVars.M = 0;
