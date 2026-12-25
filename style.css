@@ -32,6 +32,53 @@ body {
     box-sizing: border-box;
 }
 
+/* PWA 獨立視窗模式 (Windows 11 / 桌面 / 手機已安裝 App)：消除外圍灰色背景框與多餘陰影，與機身無縫融合 */
+.pwa-titlebar-drag {
+    display: none;
+}
+
+@media (display-mode: standalone), (display-mode: window-controls-overlay) {
+    html, body {
+        background-color: #aab5c2;
+        padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px) 0;
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100dvh;
+        overflow-x: hidden;
+    }
+
+    .calculator {
+        border-radius: 0;
+        border: none;
+        box-shadow: none;
+        margin: auto;
+    }
+
+    .pwa-install-banner {
+        display: none !important;
+    }
+}
+
+/* Windows 11 PWA 標題列融合模式 (Window Controls Overlay)：頂部保留可拖曳區，避免系統關閉鈕遮擋螢幕 */
+@media (display-mode: window-controls-overlay) {
+    .pwa-titlebar-drag {
+        display: block;
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: env(titlebar-area-height, 32px);
+        background: #aab5c2;
+        -webkit-app-region: drag;
+        app-region: drag;
+        z-index: 9999;
+    }
+
+    body {
+        padding-top: env(titlebar-area-height, 32px);
+    }
+}
+
 
 
 .screen-wrapper {
