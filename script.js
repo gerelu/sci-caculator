@@ -2884,45 +2884,6 @@ window.addEventListener('appinstalled', () => {
     console.log('PWA 已成功安裝至主畫面');
 });
 
-// 桌面 PWA 獨立視窗開啟時自動縮放至貼合計算機本體尺寸 (減少外圍多餘留白)
-const fitPwaWindow = () => {
-    const isStandalone = window.matchMedia('(display-mode: standalone)').matches
-        || window.matchMedia('(display-mode: window-controls-overlay)').matches;
-    const isDesktop = window.matchMedia('(pointer: fine)').matches;
-    if (!isStandalone || !isDesktop) return;
-
-    const calcEl = document.querySelector('.calculator');
-    if (!calcEl) return;
-
-    try {
-        const rect = calcEl.getBoundingClientRect();
-        const chromeW = Math.max(0, window.outerWidth - window.innerWidth);
-        const chromeH = Math.max(0, window.outerHeight - window.innerHeight);
-        let overlayH = 0;
-        if (navigator.windowControlsOverlay && navigator.windowControlsOverlay.visible) {
-            const titleRect = navigator.windowControlsOverlay.getTitlebarAreaRect();
-            if (titleRect && titleRect.height > 0) {
-                overlayH = titleRect.height;
-            }
-        }
-        const targetW = Math.ceil(rect.width + chromeW);
-        const targetH = Math.ceil(rect.height + chromeH + overlayH);
-        if (targetW > 200 && targetH > 300) {
-            window.resizeTo(targetW, targetH);
-        }
-    } catch(e) {}
-};
-
-window.addEventListener('load', () => {
-    setTimeout(fitPwaWindow, 80);
-});
-
-if (navigator.windowControlsOverlay) {
-    navigator.windowControlsOverlay.addEventListener('geometrychange', () => {
-        setTimeout(fitPwaWindow, 50);
-    });
-}
-
 // 將虛擬鍵盤 (toggle virtual keyboard) 與選單 (menu) 的 tooltip 格式改為與 MATH 相同的原生 title 提示
 const setupTogglesTooltip = () => {
     const applyTooltips = () => {

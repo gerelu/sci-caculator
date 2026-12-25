@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sci-calc-v57';
+const CACHE_NAME = 'sci-calc-v56';
 const urlsToCache = [
     './',
     './index.html',
